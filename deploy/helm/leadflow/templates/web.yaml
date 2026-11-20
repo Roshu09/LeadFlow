@@ -1,0 +1,125 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: leadflow-web
+  labels:
+    app.kubernetes.io/name: leadflow-web
+    app.kubernetes.io/component: web
+    {{- include "leadflow.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.web.replicas }}
+  revisionHistoryLimit: 5
+  # Same no-capacity-loss rollout as the API.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  minReadySeconds: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: leadflow-web
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: leadflow-web
+        app.kubernetes.io/component: web
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.web.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: "{{ .Values.web.image.repository }}:{{ .Values.web.image.tag }}"
+          imagePullPolicy: {{ .Values.web.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.web.port }}
+          env:
+            - name: PORT
+              value: {{ .Values.web.port | quote }}
+            # Kubernetes sets HOSTNAME to the pod name, which would override the
+            # value baked into the image and make the server listen only on that
+            # name. Setting it explicitly here wins and binds all interfaces.
+            - name: HOSTNAME
+              value: "0.0.0.0"
+          # The UI has no health endpoint of its own; the home page is static
+          # and cheap, so it serves as both probes.
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ .Values.web.preStopSleepSeconds | quote }}]
+          resources:
+            {{- toYaml .Values.web.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: {{ .Values.web.readOnlyRootFilesystem }}
+            capabilities:
+              drop: ["ALL"]
+          {{- if .Values.web.readOnlyRootFilesystem }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: next-cache
+              mountPath: /app/.next/cache
+          {{- end }}
+      {{- if .Values.web.readOnlyRootFilesystem }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: next-cache
+          emptyDir: {}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: leadflow-web
+  labels:
+    app.kubernetes.io/name: leadflow-web
+    app.kubernetes.io/component: web
+    {{- include "leadflow.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: leadflow-web
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.web.port }}
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: leadflow-web
+  labels:
+    app.kubernetes.io/name: leadflow-web
+    app.kubernetes.io/component: web
+    {{- include "leadflow.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: leadflow-web
+      app.kubernetes.io/instance: {{ .Release.Name }}

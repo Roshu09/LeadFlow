@@ -1,0 +1,72 @@
+# Defaults for a local k3d cluster. The pipeline overrides the image names and
+# tags with --set, so nothing here is specific to one release.
+
+# The version string GET /version returns. If empty, the API image tag is used.
+version: ""
+
+database:
+  # Created by Terraform (infra/platform). The chart only references it by
+  # name, so the password never appears in this chart or in a release.
+  secretName: leadflow-db
+  urlKey: DATABASE_URL
+
+api:
+  replicas: 2
+  port: 3001
+  image:
+    repository: leadflow-api
+    tag: local
+    pullPolicy: IfNotPresent
+  # Shutdown timing (see NOTES.md): wait for the ingress to stop sending traffic
+  # to a terminating pod, then let the app drain. The app force-exits after 25s,
+  # so the grace period must be at least preStop + 25s, with some margin.
+  preStopSleepSeconds: 10
+  terminationGracePeriodSeconds: 45
+  readOnlyRootFilesystem: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 96Mi
+    limits:
+      memory: 256Mi
+
+web:
+  replicas: 2
+  port: 3000
+  image:
+    repository: leadflow-web
+    tag: local
+    pullPolicy: IfNotPresent
+  preStopSleepSeconds: 10
+  terminationGracePeriodSeconds: 30
+  # Left off until verified with: docker run --read-only leadflow-web:<tag>
+  readOnlyRootFilesystem: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 384Mi
+
+# The database migration runs as a Helm hook Job before every install/upgrade.
+migrate:
+  activeDeadlineSeconds: 120
+  backoffLimit: 1
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+    limits:
+      memory: 192Mi
+
+ingress:
+  enabled: true
+  # k3s ships Traefik and registers this class.
+  className: traefik
+  # Empty means "match any host", so http://localhost:8080 works.
+  host: ""
+
+# With 2 replicas, a node drain or other voluntary disruption can never take
+# both pods of a component down at once.
+podDisruptionBudget:
+  minAvailable: 1

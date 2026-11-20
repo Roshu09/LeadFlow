@@ -1,0 +1,9 @@
+apiVersion: v2
+name: leadflow
+description: LeadFlow web UI, API and the database migration job
+type: application
+# Version of the chart itself (the templates). Bump when the templates change.
+version: 0.1.0
+# Informational only. The version that is actually running is set per deploy
+# through the image tags and the "version" value, and reported by GET /version.
+appVersion: "0.1.0"

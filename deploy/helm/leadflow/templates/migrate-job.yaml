@@ -1,0 +1,54 @@
+# Database migrations, run as a Helm hook: before every install and upgrade, the
+# new image applies any pending migrations and must finish successfully before
+# Helm touches the Deployments. If it fails, the release stops and the running
+# version is left alone. The API itself never migrates on startup.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: leadflow-migrate
+  labels:
+    app.kubernetes.io/name: leadflow-migrate
+    app.kubernetes.io/component: migrate
+    {{- include "leadflow.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "0"
+    # Remove the previous Job before creating a new one, and clean up on success.
+    # A failed Job stays behind so its logs can be read.
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migrate.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: leadflow-migrate
+        app.kubernetes.io/component: migrate
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          # Same image as the API: the migration files ship inside it.
+          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag }}"
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          command: ["node", "dist/migrate.js"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.secretName }}
+                  key: {{ .Values.database.urlKey }}
+          resources:
+            {{- toYaml .Values.migrate.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
