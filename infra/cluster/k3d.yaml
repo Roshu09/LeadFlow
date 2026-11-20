@@ -1,0 +1,35 @@
+# The local cluster, described as data. Terraform (main.tf next to this file)
+# hands this to the k3d CLI. Keep metadata.name in sync with main.tf.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: leadflow
+
+# One node is enough for one environment, and it keeps memory use low.
+servers: 1
+agents: 0
+
+# Pinned so everyone (and the CI runner) gets the same Kubernetes version.
+image: rancher/k3s:v1.35.5-k3s1
+
+# How traffic reaches the cluster: the laptop's port 8080 goes to port 80 on the
+# k3d load balancer, which hands it to Traefik. Traefik ships with k3s and acts
+# as the ingress controller, so nothing extra is installed.
+ports:
+  - port: 8080:80
+    nodeFilters:
+      - loadbalancer
+
+options:
+  k3d:
+    wait: true
+    timeout: 180s
+  k3s:
+    extraArgs:
+      # Saves memory. The side effect: "kubectl top" will not work.
+      - arg: --disable=metrics-server
+        nodeFilters:
+          - server:*
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: true

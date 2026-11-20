@@ -37,6 +37,11 @@ Found by reading the code, then confirmed by running it where marked.
 - **Version stamp:** the image is built with `APP_VERSION=<git sha>`, and `/version` returns it. "Healthy" will mean: `/readyz` passes inside the cluster, and `/version` through the public route equals the commit just deployed.
 - **Local run:** `docker compose up --build -d` starts db, a one-shot migrate job, the API, the UI and the proxy. The database is not published to the host. Migrations run as their own step before the API starts, as the starter intends.
 - **Local secrets:** the Compose database password comes from a git-ignored `.env`, with `.env.example` as the template.
+- **Where it runs:** a single-node k3d cluster (k3s in Docker), Kubernetes version pinned in `infra/cluster/k3d.yaml`. Free, starts in about a minute, and the same definition can be used on the CI runner. Metrics-server is disabled to save memory.
+- **Infrastructure as code:** Terraform in two stages. `infra/cluster` creates the cluster (k3d has no native provider, so a `terraform_data` resource runs the k3d CLI against `k3d.yaml`). `infra/platform` creates the namespace, the database and its credentials with the Kubernetes provider. Two stages because that provider needs a reachable cluster when it is configured. Apps are not in Terraform: the pipeline deploys them with Helm, so a release never needs infrastructure permissions.
+- **How traffic reaches the apps:** k3d maps host port 8080 to the cluster load balancer, which hands it to Traefik, the ingress controller that ships with k3s. The Helm chart will define the Ingress rules (same split as the Compose proxy).
+- **Database:** official `postgres:16` as a one-replica StatefulSet with a 1 Gi volume, written by hand instead of using a third-party chart (fewer moving parts, fully readable). A managed database would replace it in a real setup.
+- **How the database password travels:** `random_password` (Terraform) creates it, a Kubernetes Secret holds it, and pods read it by reference (`secretKeyRef`). It is never typed, committed or printed. It does sit in the Terraform state file, which is local and git-ignored; a real setup would use an encrypted remote backend.
 
 ## Secrets
 
