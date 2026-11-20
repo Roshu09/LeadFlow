@@ -7,3 +7,18 @@ dist/
 *.tsbuildinfo
 next-env.d.ts
 .DS_Store
+
+# Terraform: state can contain secrets, so it never goes in git.
+# (.terraform.lock.hcl SHOULD be committed, so it is not listed here.)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+
+# Local cluster credentials and keys
+kubeconfig*
+*.kubeconfig
+*.pem
+*.key

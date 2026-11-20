@@ -6,9 +6,19 @@ export function createPool(): pg.Pool {
   if (!url) {
     throw new Error("DATABASE_URL is not set");
   }
-  return new pg.Pool({
+  const pool = new pg.Pool({
     connectionString: url,
     max: Number(process.env.DB_POOL_MAX ?? 10),
     connectionTimeoutMillis: 5000,
   });
+
+  // An idle client can fail at any time (database restart, failover, network
+  // drop). pg re-emits that on the pool, and with no listener Node treats it as
+  // an uncaught exception and kills the process. Log only the message (never the
+  // client or config objects) and let the pool open a fresh connection next time.
+  pool.on("error", (err) => {
+    console.error(JSON.stringify({ level: "error", msg: "idle database client error", error: err.message }));
+  });
+
+  return pool;
 }
