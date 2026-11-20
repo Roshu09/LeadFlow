@@ -1,0 +1,82 @@
+# Runs the whole app on a laptop with one command:
+#   docker compose up --build -d      then open http://localhost:8080
+# This is for local use. The real environment is built by Terraform + Helm.
+
+name: leadflow
+
+x-api-build: &api-build
+  build:
+    context: ./backend
+    args:
+      APP_VERSION: ${APP_VERSION:-local}
+  image: leadflow-api:${APP_VERSION:-local}
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: leadflow
+      POSTGRES_USER: leadflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and set POSTGRES_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U leadflow -d leadflow"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    # No "ports:" on purpose: only the other containers can reach the database.
+
+  # One-shot job: apply migrations, then exit. The API never migrates itself.
+  migrate:
+    <<: *api-build
+    command: ["node", "dist/migrate.js"]
+    environment:
+      DATABASE_URL: postgres://leadflow:${POSTGRES_PASSWORD}@db:5432/leadflow
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *api-build
+    environment:
+      DATABASE_URL: postgres://leadflow:${POSTGRES_PASSWORD}@db:5432/leadflow
+      APP_VERSION: ${APP_VERSION:-local}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3001/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    stop_grace_period: 30s
+
+  web:
+    build:
+      context: ./frontend
+    image: leadflow-web:${APP_VERSION:-local}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Local stand-in for the cluster ingress (see deploy/compose/nginx.conf).
+  proxy:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      # ":z" relabels the file for SELinux, which Fedora enforces. Without it
+      # nginx gets "permission denied" reading its own config.
+      - ./deploy/compose/nginx.conf:/etc/nginx/conf.d/default.conf:ro,z
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+
+volumes:
+  db-data:
