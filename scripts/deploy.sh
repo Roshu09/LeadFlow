@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build both images, load them into the local k3d cluster, and deploy with Helm.
 #
-#   scripts/deploy.sh            tag = short git SHA (unique per run if uncommitted changes exist)
+#   scripts/deploy.sh            tag = short git SHA (unique per run if uncommitted changes exist,
+#                                or local-<timestamp> when this is not a git checkout)
 #   scripts/deploy.sh v2         tag = v2
 #   SKIP_BUILD=1 scripts/deploy.sh v2   use images that already exist (the pipeline does this)
 #
@@ -16,10 +17,14 @@ RELEASE=leadflow
 
 TAG="${1:-}"
 if [ -z "$TAG" ]; then
-  TAG="$(git rev-parse --short=7 HEAD)"
-  # Uncommitted changes: make the tag unique so the rollout really happens.
-  if [ -n "$(git status --porcelain)" ]; then
-    TAG="${TAG}-dirty-$(date +%s)"
+  if TAG="$(git rev-parse --short=7 HEAD 2>/dev/null)"; then
+    # Uncommitted changes: make the tag unique so the rollout really happens.
+    if [ -n "$(git status --porcelain)" ]; then
+      TAG="${TAG}-dirty-$(date +%s)"
+    fi
+  else
+    # Not a git checkout (for example, an unzipped copy): use a unique local tag.
+    TAG="local-$(date +%s)"
   fi
 fi
 
