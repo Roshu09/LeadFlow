@@ -40,6 +40,8 @@ echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" > .env     # git-ignored
 docker compose up --build                                   # http://localhost:8080
 ```
 
+Postgres only reads the password when its volume is first created. If you later change the password in `.env`, run `docker compose down -v` first (it deletes the local database), otherwise the migration fails to log in. Compose and the Kubernetes setup both use port 8080, so stop one (`docker compose down`, or `bash scripts/down.sh`) before starting the other.
+
 **Pipeline:** `.github/workflows/ci.yml` runs on every pull request and every push to main (tests, chart and Terraform checks, secret scan, image build; on main also push and a verified release to a throwaway cluster). Pipeline runs and the reasoning behind every decision: see [NOTES.md](NOTES.md).
 
 **Evidence** (the repo is private; these links work once access is shared):
