@@ -6,11 +6,48 @@ A small lead-management app: track leads, log discussions, set follow-up reminde
 |------|-----------|--------|
 | Web UI | Next.js 16 (React, Tailwind) | `frontend/` |
 | API | Express + TypeScript | `backend/` |
-| Database | PostgreSQL 16 | not included, bring your own |
+| Database | PostgreSQL 16 | created by Terraform (cluster) or Compose |
 
 The UI calls the API with relative URLs (`/api/...`).
 
-## Run it locally
+## Quick start: the full environment on your laptop
+
+Tested on Fedora with Docker. Needs: Docker, [k3d](https://k3d.io) 5.x, kubectl, Helm 3.x, Terraform 1.x, and port 8080 free. Run everything from the repo root.
+
+```bash
+bash scripts/up.sh        # k3d cluster + namespace + generated database password + Postgres (Terraform)
+bash scripts/deploy.sh    # build both images, load them, helm upgrade --atomic, then verify from outside
+```
+
+Open http://localhost:8080. `deploy.sh` ends with `OK: ... reports <version>` when the release is healthy.
+
+| Task | Command |
+|------|---------|
+| Release a new version | edit the code, then `bash scripts/deploy.sh` |
+| Go back to the previous version | `bash scripts/rollback.sh` (or `bash scripts/rollback.sh <revision>`; see `helm history leadflow -n leadflow`) |
+| Prove a release drops no requests | `bash scripts/prove.sh rollout` |
+| Prove a broken release heals itself | `bash scripts/prove.sh failed-release` |
+| Control experiment (should fail requests) | `bash scripts/prove.sh unsafe` |
+| Record all of the above into `docs/proof/` | `bash scripts/record-proof.sh` |
+| Tear everything down | `bash scripts/down.sh` |
+
+The proof scripts also need Docker to pull the k6 image on first use.
+
+**Lighter option, no Kubernetes:** Docker Compose runs the same images behind an nginx proxy.
+
+```bash
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" > .env     # git-ignored
+docker compose up --build                                   # http://localhost:8080
+```
+
+**Pipeline:** `.github/workflows/ci.yml` runs on every pull request and every push to main (tests, chart and Terraform checks, secret scan, image build; on main also push and a verified release to a throwaway cluster). Pipeline runs and the reasoning behind every decision: see [NOTES.md](NOTES.md).
+
+**Evidence** (the repo is private; these links work once access is shared):
+- Green run on main: https://github.com/Roshu09/LeadFlow/actions/runs/44882118612
+- Red run that stops a bad change (pull request with a deliberately failing test; build and release were skipped): https://github.com/Roshu09/LeadFlow/pull/1
+- Release under load, failed release, control experiment and rollback, as text logs: [docs/proof/](docs/proof/)
+
+## Run it without containers (development)
 
 You need Node 20 or newer and a PostgreSQL database.
 
@@ -49,7 +86,7 @@ npm run dev                     # http://localhost:3000
 | Variable | Where | Notes |
 |----------|-------|-------|
 | `DATABASE_URL` | backend | PostgreSQL connection string. Required. |
-| `PORT` | backend | Default 3000. |
+| `PORT` | backend | Default 3000 in code; the containers and the chart set 3001 explicitly. |
 | `APP_VERSION` | backend | Shown by `/version`. |
 | `DB_POOL_MAX` | backend | Default 10. |
 | `DEV_API_URL` | frontend | Dev only. Not used in production builds. |

@@ -1,0 +1,98 @@
+# 3-control-without-safety
+# recorded 2026-11-21T08:19:42Z
+==> CONTROL EXPERIMENT: the same broken release as 'failed-release', but with the safety settings removed
+==> first, deploying a known-good baseline with the safe settings
+==> building images, tag: 2677c94-dirty-1795249187
+==> loading images into cluster 'leadflow'
+[36mINFO[0m[0000] Importing image(s) into cluster 'leadflow'   
+[36mINFO[0m[0000] Starting new tools node...                   
+[36mINFO[0m[0000] Starting node 'k3d-leadflow-tools'           
+[36mINFO[0m[0000] Saving 2 image(s) from runtime...            
+[36mINFO[0m[0003] Importing images into nodes...               
+[36mINFO[0m[0003] Importing images from tarball '/k3d/images/k3d-leadflow-images-20261121134955.tar' into node 'k3d-leadflow-server-0'... 
+[36mINFO[0m[0005] Removing the tarball(s) from image volume... 
+[36mINFO[0m[0007] Removing k3d-tools node...                   
+[36mINFO[0m[0007] Successfully imported image(s)               
+[36mINFO[0m[0007] Successfully imported 2 image(s) into 1 cluster(s) 
+==> helm upgrade --install (release 'leadflow')
+Release "leadflow" has been upgraded. Happy Helming!
+NAME: leadflow
+LAST DEPLOYED: Sat Nov 21 13:50:01 2026
+NAMESPACE: leadflow
+STATUS: deployed
+REVISION: 22
+TEST SUITE: None
+==> verifying through the ingress
+OK: http://localhost:8080/version reports 2677c94-dirty-1795249187
+OK: UI answers at http://localhost:8080/
+OK: API answers at http://localhost:8080/api/stats
+==> starting load: 40 requests/s for 260s against http://localhost:8080
+==> 15s of steady traffic before the release
+==> baseline is revision 22
+==> releasing the broken version with rollout.maxUnavailable=2, maxSurge=0, preStop=0
+    (both old pods are removed before any new pod is ready, and the new pods can never start)
+Release "leadflow" has been upgraded. Happy Helming!
+NAME: leadflow
+LAST DEPLOYED: Sat Nov 21 13:50:30 2026
+NAMESPACE: leadflow
+STATUS: deployed
+REVISION: 23
+TEST SUITE: None
+
+==> Helm ACCEPTED the broken release. Its --wait treats a Deployment as ready once
+    available >= replicas - maxUnavailable, which is 2 - 2 = 0 here, so it waited for nothing
+    and --atomic could not roll back. With maxUnavailable=0 it would have caught this.
+==> letting the outage run for 40s under load, then rolling back by hand
+NAME                           READY   STATUS             RESTARTS     AGE
+leadflow-api-6f4d9dc59-8pgss   0/1     CrashLoopBackOff   3 (7s ago)   43s
+leadflow-api-6f4d9dc59-xnrcl   0/1     CrashLoopBackOff   3 (8s ago)   43s
+Rollback was a success! Happy Helming!
+OK: http://localhost:8080/version reports 2677c94-dirty-1795249187
+OK: UI answers at http://localhost:8080/
+OK: API answers at http://localhost:8080/api/stats
+
+==> load test summary (k6)
+  █ THRESHOLDS 
+
+    checks
+    ✗ 'rate==1' rate=86.97%
+
+    http_req_failed
+    ✗ 'rate==0' rate=13.02%
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......................: 10401  40.002952/s
+    checks_succeeded...................: 86.97% 9046 out of 10401
+    checks_failed......................: 13.02% 1355 out of 10401
+
+    ✗ status is 200
+      ↳  86% — ✓ 9046 / ✗ 1355
+
+    HTTP
+    http_req_duration.......................................................: avg=4.47ms min=622.81µs med=4.46ms max=53.43ms p(90)=7.04ms p(95)=7.47ms
+      { expected_response:true }............................................: avg=4.91ms min=1.58ms   med=4.65ms max=53.43ms p(90)=7.13ms p(95)=7.55ms
+    http_req_failed.........................................................: 13.02% 1355 out of 10401
+    http_reqs...............................................................: 10401  40.002952/s
+
+    EXECUTION
+    iteration_duration......................................................: avg=4.84ms min=809.74µs med=4.82ms max=53.77ms p(90)=7.41ms p(95)=7.87ms
+    iterations..............................................................: 10401  40.002952/s
+    vus.....................................................................: 0      min=0             max=0 
+    vus_max.................................................................: 20     min=20            max=20
+
+    NETWORK
+    data_received...........................................................: 46 MB  176 kB/s
+    data_sent...............................................................: 793 kB 3.0 kB/s
+
+
+
+
+running (4m20.0s), 000/020 VUs, 10401 complete and 0 interrupted iterations
+steady ✓ [ 100% ] 000/020 VUs  4m20s  40.00 iters/s
+time="2026-11-21T08:24:36Z" level=error msg="thresholds on metrics 'checks, http_req_failed' have been crossed"
+
+EXPECTED: requests failed without the safety settings, while the identical release with them
+          caused none ('prove.sh failed-release'). The test can detect downtime, so the clean
+          results are meaningful.

@@ -1,0 +1,69 @@
+# 2-failed-release
+# recorded 2026-11-21T08:16:05Z
+==> version before: proof-1795248763
+==> starting load: 40 requests/s for 210s against http://localhost:8080
+==> 15s of steady traffic before the release
+==> releasing a broken version: the API pods get a memory limit of 8Mi and cannot start
+    (the migration job is unaffected, so the release gets past that gate and fails during the rollout)
+Error: UPGRADE FAILED: release leadflow failed, and has been rolled back due to atomic being set: context deadline exceeded
+
+==> Helm refused the release (exit 1) and, because of --atomic, rolled it back.
+==> release history
+REVISION	UPDATED                 	STATUS    	CHART         	APP VERSION	DESCRIPTION                                         
+18      	Sat Nov 21 13:42:25 2026	superseded	leadflow-0.1.0	0.1.0      	Upgrade complete                                    
+19      	Sat Nov 21 13:43:11 2026	superseded	leadflow-0.1.0	0.1.0      	Upgrade complete                                    
+20      	Sat Nov 21 13:46:26 2026	failed    	leadflow-0.1.0	0.1.0      	Upgrade "leadflow" failed: context deadline exceeded
+21      	Sat Nov 21 13:48:31 2026	deployed  	leadflow-0.1.0	0.1.0      	Rollback to 19                                      
+==> API pods now
+NAME                            READY   STATUS      RESTARTS   AGE
+leadflow-api-7895b55b88-5pxkw   0/1     OOMKilled   4          2m1s
+leadflow-api-7b445dcc9b-67gh8   1/1     Running     0          5m15s
+leadflow-api-7b445dcc9b-rcls6   1/1     Running     0          5m10s
+==> is the old version still serving?
+OK: http://localhost:8080/version reports proof-1795248763
+OK: UI answers at http://localhost:8080/
+OK: API answers at http://localhost:8080/api/stats
+
+==> load test summary (k6)
+
+
+  █ THRESHOLDS 
+
+    checks
+    ✓ 'rate==1' rate=100.00%
+
+    http_req_failed
+    ✓ 'rate==0' rate=0.00%
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......................: 8400    39.999785/s
+    checks_succeeded...................: 100.00% 8400 out of 8400
+    checks_failed......................: 0.00%   0 out of 8400
+
+    ✓ status is 200
+
+    HTTP
+    http_req_duration.......................................................: avg=4.53ms min=1.33ms med=4.34ms max=13.39ms p(90)=6.72ms p(95)=7.08ms
+      { expected_response:true }............................................: avg=4.53ms min=1.33ms med=4.34ms max=13.39ms p(90)=6.72ms p(95)=7.08ms
+    http_req_failed.........................................................: 0.00%  0 out of 8400
+    http_reqs...............................................................: 8400   39.999785/s
+
+    EXECUTION
+    iteration_duration......................................................: avg=4.89ms min=1.51ms med=4.7ms  max=13.72ms p(90)=7.1ms  p(95)=7.47ms
+    iterations..............................................................: 8400   39.999785/s
+    vus.....................................................................: 0      min=0         max=0 
+    vus_max.................................................................: 20     min=20        max=20
+
+    NETWORK
+    data_received...........................................................: 37 MB  175 kB/s
+    data_sent...............................................................: 641 kB 3.1 kB/s
+
+
+
+
+running (3m30.0s), 000/020 VUs, 8400 complete and 0 interrupted iterations
+steady ✓ [ 100% ] 000/020 VUs  3m30s  40.00 iters/s
+
+PASS: the failed release (which Helm rolled back) caused 0 failed requests.

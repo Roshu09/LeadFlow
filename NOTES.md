@@ -1,10 +1,32 @@
 # NOTES
 
-Work in progress. Sections marked TODO get filled in as the pieces are built.
+Short version: LeadFlow runs the same way on a laptop and in the pipeline: Docker images, a k3d cluster created by Terraform, a Helm chart for the apps, and GitHub Actions on top. How to run it is in the README.
 
 ## What I built (sketch)
 
-TODO once the pipeline and cluster exist.
+```
+ git push to main
+       |
+       v
+ GitHub Actions: tests + chart/Terraform checks + secret scan
+       |  (all green)
+       v
+ build both images ---push---> GHCR (tag = commit SHA)
+       |
+       v
+ release job: k3d cluster + Terraform platform (same scripts as locally)
+              pull the pushed images, helm upgrade --atomic, verify.sh from outside
+
+ Laptop (scripts/up.sh, scripts/deploy.sh):
+
+ browser -> localhost:8080 -> k3d load balancer -> Traefik ingress
+              /api, /version -> API  (2 pods) -+
+              /              -> web  (2 pods)  +--> Postgres (StatefulSet, 1 volume)
+ Terraform owns: cluster, namespace, generated DB password Secret, Postgres.
+ Helm owns:      API, web, ingress, migration Job (the part that changes every release).
+```
+
+Proof that it works is in `docs/proof/` (release under load, failed release, control experiment, rollback) and in the green and red pipeline runs linked in the README.
 
 ## Traps I found in the starter
 
@@ -52,7 +74,7 @@ Found by reading the code, then confirmed by running it where marked.
 - **Migrations:** a Helm `pre-install,pre-upgrade` hook Job runs `node dist/migrate.js` from the new image before the Deployments change. If it fails, Helm stops and the running version is untouched. One Job per release also removes the concurrent-migration risk (trap 7).
 - **Images locally vs in the pipeline:** locally, `scripts/deploy.sh` builds the images and loads them into k3d (built with `--provenance=false`, because BuildKit attestation manifests break `k3d image import`). The pipeline will push to a registry instead. The chart is identical.
 - **How "healthy" is proven:** `scripts/verify.sh <version>` polls the public `/version` route until it returns the version just deployed, then calls the UI and an API route through the same entry point.
-- **Pod hardening:** non-root user, no privilege escalation, all Linux capabilities dropped, default seccomp profile, resource requests and limits, read-only root filesystem on the API, the UI (verified with `docker run --read-only`; writable `emptyDir`s only for `/tmp` and the Next.js cache) and the migration job.
+- **Pod hardening:** non-root user, no privilege escalation, all Linux capabilities dropped, default seccomp profile, resource requests and limits, no mounted Kubernetes API token (`automountServiceAccountToken: false`, the pods never call the API), read-only root filesystem on the API, the UI (verified with `docker run --read-only`; writable `emptyDir`s only for `/tmp` and the Next.js cache) and the migration job.
 - **Kubernetes `HOSTNAME` trap:** Kubernetes overwrites `HOSTNAME` with the pod name, which would undo the image's `HOSTNAME=0.0.0.0` for the Next.js server. The chart sets it explicitly.
 
 ## Pipeline (GitHub Actions, `.github/workflows/ci.yml`)
@@ -75,7 +97,31 @@ Decisions:
 
 ## Secrets
 
-TODO
+**Where they live and how they travel**
+
+| Secret | Created by | Stored in | Reaches the app via |
+|--------|-----------|-----------|---------------------|
+| Database password | Terraform `random_password` (32 URL-safe characters, never typed or committed) | Terraform state (local, git-ignored) and a Kubernetes Secret `leadflow-db` | `secretKeyRef` env vars in the pods. The chart only references the Secret by name, so the value is in no manifest and no Helm release. |
+| Compose password (local, optional) | `openssl rand` into `.env` | `.env`, git-ignored (only `.env.example` is committed) | Compose variable substitution |
+| CI database password | `openssl rand` in the test job, masked with `::add-mask::` | the runner, for the length of the job | environment variable |
+| Registry access | the automatic `GITHUB_TOKEN`, per job | nowhere (short-lived) | `docker/login-action` |
+
+No long-lived credential exists in the repo, in the pipeline, or in my GitHub settings.
+
+**Keeping them out of git, including history:** `.gitignore` covers `.env*`, Terraform state and tfvars, kubeconfigs and keys. The pipeline runs gitleaks over the *full* history on every push and pull request.
+
+**Keeping them out of logs:**
+- The API logs only fixed messages, the port, the version and error messages. It never logs the connection string or request bodies.
+- Terraform and Helm outputs name the Secret, never its contents; the generated password and the Secret data are marked sensitive by their providers, so `terraform apply` prints them as `(sensitive value)`.
+- CI-generated passwords are masked in the log.
+
+**Least privilege:** workflows are read-only by default and only the build job may write packages; pods run as non-root, with all capabilities dropped, no API token mounted and a read-only filesystem.
+
+**Honest limits (what I would change for a real environment):**
+- A Kubernetes Secret is base64, not encryption. Anyone who can read Secrets in the namespace can read the password.
+- The Terraform state file holds the password in plain text. It is local and git-ignored; for a team it needs an encrypted remote backend.
+- No rotation procedure yet. Rotating means a new `random_password`, an apply, and a restart of the database and API pods, with a short window to coordinate.
+- For real use I would use a secret manager (a cloud one, or SOPS-encrypted files) plus the External Secrets Operator, so the cluster pulls the value and Terraform state never contains it.
 
 ## Rollback: what it does and does not undo
 
@@ -97,8 +143,49 @@ TODO
 
 ## Cost estimate
 
-TODO
+**What I actually ran: 0.** Everything ran on my laptop (k3d) and on GitHub's free tier. Nothing below was bought; it is an estimate.
+
+**Assumptions:** a small team, about 10 to 20 users, a few requests per second at peak, one environment, a target of roughly 99.5% availability (a few hours of downtime a month is acceptable), data that can be restored from last night's backup. The chart asks for about 0.25 CPU and 0.6 GiB of memory in total, so one small server is enough.
+
+**Option A, recommended: one VM running k3s (the same stack as here)**
+
+| Item | Monthly | Basis |
+|------|---------|-------|
+| Hetzner Cloud CX33 server (CX23 at EUR 5.49 would also fit; CX33 leaves headroom for rollouts, which briefly run extra pods) | EUR 8.49 excl. VAT | Hetzner price list, prices valid from 15 June 2026 |
+| Nightly `pg_dump` to object storage | about EUR 1 to 5 | assumption, not checked |
+| Domain name | about EUR 1 | assumption |
+| TLS certificate | 0 | Let's Encrypt |
+| CI | 0 | GitHub Free includes 2,000 Actions minutes a month for private repos; one run took 5m27s, so about 300 runs |
+| **Total** | **about EUR 10 to 15** | |
+
+Trade-off: one VM is a single point of failure. Releases are still zero-downtime, but a dead VM means an outage until it is rebuilt from Terraform and the backup restored.
+
+**Option B, managed on AWS (for comparison, not recommended at this size)**
+
+| Item | Monthly | Basis |
+|------|---------|-------|
+| EKS control plane | about USD 73 | USD 0.10 per hour, from the AWS EKS pricing page |
+| Worker nodes, load balancer, data transfer | not priced here | would add tens of dollars |
+| RDS PostgreSQL, db.t4g.micro single-AZ | about USD 12 | third-party figure, not from AWS directly; Multi-AZ is roughly double (assumption) |
+| **Total** | **well over USD 100** | the two checked lines alone are about USD 85 |
+
+I would move from A to B only when losing a day of data, or a few hours of downtime, costs more than the difference.
+
+**How the throwaway cluster in the pipeline differs from a real one:** it is created fresh on a runner for each release and destroyed afterwards, so it has no persistent data, no domain or TLS, one node, a freshly generated database password each time, and images loaded from the pushed copies rather than pulled by the cluster itself. It proves that the artifacts build, deploy, pass the probes and answer the right version. It does not prove anything about upgrading a long-lived database or about real-world capacity.
 
 ## What is missing, and what I would do next
 
-TODO
+**Missing or weak (in the order I would fix them):**
+1. **Branch protection is not enforced.** The red pull request in my test could still have been merged. Requiring the checks needs branch protection, which private repos only get on a paid GitHub plan.
+2. **No persistent environment.** The pipeline releases to a throwaway cluster, and the laptop is released by hand with `scripts/deploy.sh`. A real target would be one VM with k3s created by Terraform, deployed to from the pipeline.
+3. **No backups and no tested restore** for the database. With one replica and one volume, the data is only as safe as the disk.
+4. **Secrets:** state file and Secret are not encrypted; no rotation (see Secrets).
+5. **No monitoring, alerts or log collection.** Probes and `verify.sh` only prove health at release time.
+6. **Supply chain:** images are not scanned for vulnerabilities or signed, and actions are pinned to major versions instead of commit SHAs.
+7. **Expand/contract is a rule, not a check.** Nothing stops a destructive migration from being merged.
+8. **The zero-downtime proof runs from my laptop**, not in the pipeline.
+9. **No TLS or domain**, one database replica, no autoscaling.
+
+**What I deliberately left out:** a second environment, a cloud account (no spend), service mesh, GitOps tooling and Argo/Flux. One working environment that I can explain seemed better than several that I cannot.
+
+**Next, if I had another day:** branch protection and required checks, a Trivy scan job, the rollout-under-load proof as a pipeline job, a nightly backup with a restore test, and external secrets with an encrypted remote Terraform state.

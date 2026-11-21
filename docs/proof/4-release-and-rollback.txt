@@ -1,0 +1,49 @@
+# 4-release-and-rollback
+# recorded 2026-11-21T08:24:36Z
+==> a normal release
+==> building images, tag: rollback-demo-1795249476
+==> loading images into cluster 'leadflow'
+[36mINFO[0m[0000] Importing image(s) into cluster 'leadflow'   
+[36mINFO[0m[0000] Starting new tools node...                   
+[36mINFO[0m[0000] Starting node 'k3d-leadflow-tools'           
+[36mINFO[0m[0000] Saving 2 image(s) from runtime...            
+[36mINFO[0m[0003] Importing images into nodes...               
+[36mINFO[0m[0003] Importing images from tarball '/k3d/images/k3d-leadflow-images-20261121135443.tar' into node 'k3d-leadflow-server-0'... 
+[36mINFO[0m[0006] Removing the tarball(s) from image volume... 
+[36mINFO[0m[0007] Removing k3d-tools node...                   
+[36mINFO[0m[0007] Successfully imported image(s)               
+[36mINFO[0m[0007] Successfully imported 2 image(s) into 1 cluster(s) 
+==> helm upgrade --install (release 'leadflow')
+Release "leadflow" has been upgraded. Happy Helming!
+NAME: leadflow
+LAST DEPLOYED: Sat Nov 21 13:54:50 2026
+NAMESPACE: leadflow
+STATUS: deployed
+REVISION: 25
+TEST SUITE: None
+==> verifying through the ingress
+OK: http://localhost:8080/version reports rollback-demo-1795249476
+OK: UI answers at http://localhost:8080/
+OK: API answers at http://localhost:8080/api/stats
+
+==> now one command to go back to the previous version
+==> release history before
+REVISION	UPDATED                 	STATUS    	CHART         	APP VERSION	DESCRIPTION     
+21      	Sat Nov 21 13:48:31 2026	superseded	leadflow-0.1.0	0.1.0      	Rollback to 19  
+22      	Sat Nov 21 13:50:01 2026	superseded	leadflow-0.1.0	0.1.0      	Upgrade complete
+23      	Sat Nov 21 13:50:30 2026	superseded	leadflow-0.1.0	0.1.0      	Upgrade complete
+24      	Sat Nov 21 13:51:16 2026	superseded	leadflow-0.1.0	0.1.0      	Rollback to 22  
+25      	Sat Nov 21 13:54:50 2026	deployed  	leadflow-0.1.0	0.1.0      	Upgrade complete
+==> rolling back
+Rollback was a success! Happy Helming!
+==> release history after
+REVISION	UPDATED                 	STATUS    	CHART         	APP VERSION	DESCRIPTION     
+22      	Sat Nov 21 13:50:01 2026	superseded	leadflow-0.1.0	0.1.0      	Upgrade complete
+23      	Sat Nov 21 13:50:30 2026	superseded	leadflow-0.1.0	0.1.0      	Upgrade complete
+24      	Sat Nov 21 13:51:16 2026	superseded	leadflow-0.1.0	0.1.0      	Rollback to 22  
+25      	Sat Nov 21 13:54:50 2026	superseded	leadflow-0.1.0	0.1.0      	Upgrade complete
+26      	Sat Nov 21 13:55:08 2026	deployed  	leadflow-0.1.0	0.1.0      	Rollback to 24  
+==> verifying that version '2677c94-dirty-1795249187' is the one serving
+OK: http://localhost:8080/version reports 2677c94-dirty-1795249187
+OK: UI answers at http://localhost:8080/
+OK: API answers at http://localhost:8080/api/stats
