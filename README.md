@@ -46,6 +46,7 @@ docker compose up --build                                   # http://localhost:8
 - Green run on main: https://github.com/Roshu09/LeadFlow/actions/runs/44882118612
 - Red run that stops a bad change (pull request with a deliberately failing test; build and release were skipped): https://github.com/Roshu09/LeadFlow/pull/1
 - Release under load, failed release, control experiment and rollback, as text logs: [docs/proof/](docs/proof/)
+- Screenshots of both runs, for readers without repo access: [green](docs/proof/pipeline-green-run.png), [red](docs/proof/pipeline-red-pr.png)
 
 ## Run it without containers (development)
 
