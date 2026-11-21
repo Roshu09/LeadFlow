@@ -55,6 +55,24 @@ Found by reading the code, then confirmed by running it where marked.
 - **Pod hardening:** non-root user, no privilege escalation, all Linux capabilities dropped, default seccomp profile, resource requests and limits, read-only root filesystem on the API, the UI (verified with `docker run --read-only`; writable `emptyDir`s only for `/tmp` and the Next.js cache) and the migration job.
 - **Kubernetes `HOSTNAME` trap:** Kubernetes overwrites `HOSTNAME` with the pod name, which would undo the image's `HOSTNAME=0.0.0.0` for the Next.js server. The chart sets it explicitly.
 
+## Pipeline (GitHub Actions, `.github/workflows/ci.yml`)
+
+| Job | Runs on | What it does |
+|-----|---------|--------------|
+| Tests and lint | PR and main | API type check and integration tests against a throwaway Postgres (password generated in the job), UI lint and build |
+| Chart and Terraform checks | PR and main | `helm lint --strict`, `helm template`, `terraform fmt -check`, `terraform validate` for both stages |
+| Secret scan | PR and main | gitleaks over the full git history |
+| Build and push images | after the three above | Builds both images; pushes to GHCR only on main (pull requests build but do not push). Tag = short commit SHA |
+| Release to a throwaway cluster | main only | Pulls the images just pushed, creates the same k3d cluster and Terraform platform as `scripts/up.sh`, deploys with the same Helm chart (`SKIP_BUILD=1 scripts/deploy.sh`), and `verify.sh` proves the new version answers through the ingress |
+
+Decisions:
+- **No stored secrets.** The pipeline uses only the automatic `GITHUB_TOKEN`, with read-only permissions by default and `packages: write` only in the build job. Database passwords are generated during the run (`openssl rand` in the test job, Terraform `random_password` in the release job).
+- **Nothing is built twice.** The release job deploys the images that were pushed, pulled by SHA, so what is tested and pushed is what runs.
+- **Deploy target.** A GitHub-hosted runner cannot reach a laptop, so "deploy" means a real release into an ephemeral cluster that is built exactly like the local one. The same chart deploys locally with `scripts/deploy.sh`; a self-hosted runner on that machine would be the way to deploy there from the pipeline.
+- **A bad release fails the job:** Helm `--atomic` rolls back and `verify.sh` refuses to pass.
+- **Concurrency:** a newer push to the same pull request cancels the older run; runs on main are never cancelled midway.
+- **Actions are pinned to major versions** and tools (k3d, gitleaks, Terraform) to exact versions. Pinning to commit SHAs would be the next hardening step.
+
 ## Secrets
 
 TODO

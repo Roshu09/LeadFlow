@@ -1,0 +1,267 @@
+# Pipeline: check -> build and push images -> deploy to a throwaway cluster and verify.
+#
+#   pull request   : tests, chart/Terraform checks, secret scan, image build (no push)
+#   push to main   : the same, then push images to GHCR and run a real release
+#
+# No secret is stored for this pipeline. It uses the automatic GITHUB_TOKEN
+# (scoped per job below), and every password it needs is generated during the run.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same pull request replaces the older run. Runs on main are
+# never cancelled midway, so a release is not interrupted.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Read-only by default. Only the jobs that need more ask for more.
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22"
+  K3D_VERSION: v5.9.0
+  GITLEAKS_VERSION: 8.21.2
+  TERRAFORM_VERSION: "1.17.2"
+
+jobs:
+  # ---------------------------------------------------------------- tests
+  test:
+    name: Tests and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      # The API tests empty the tables they use, so they run against a database
+      # that exists only for this job, with a password generated right here.
+      - name: Start a throwaway Postgres
+        run: |
+          PW="$(openssl rand -hex 16)"
+          echo "::add-mask::$PW"
+          docker run -d --name ci-pg -e POSTGRES_PASSWORD="$PW" -e POSTGRES_DB=leadflow_test \
+            -p 5432:5432 postgres:16
+          echo "DATABASE_URL=postgres://postgres:${PW}@127.0.0.1:5432/leadflow_test" >> "$GITHUB_ENV"
+          # -h 127.0.0.1 on purpose: during first start Postgres only listens on a
+          # unix socket, so a TCP check only passes once the real server is up.
+          for _ in $(seq 1 30); do
+            docker exec ci-pg pg_isready -h 127.0.0.1 -U postgres -d leadflow_test && exit 0
+            sleep 1
+          done
+          echo "Postgres did not become ready" >&2
+          exit 1
+
+      - name: Backend - install
+        working-directory: backend
+        run: npm ci
+      - name: Backend - type check
+        working-directory: backend
+        run: npm run lint
+      - name: Backend - tests
+        working-directory: backend
+        run: npm test
+
+      - name: Frontend - install
+        working-directory: frontend
+        run: npm ci
+      - name: Frontend - lint
+        working-directory: frontend
+        run: npm run lint
+      - name: Frontend - build
+        working-directory: frontend
+        run: npm run build
+
+  # ---------------------------------------------- chart and Terraform checks
+  validate:
+    name: Chart and Terraform checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Helm lint
+        run: |
+          helm lint deploy/helm/leadflow --strict
+          helm template leadflow deploy/helm/leadflow --namespace leadflow > /dev/null
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform format
+        run: terraform fmt -check -recursive -diff infra
+
+      - name: Terraform validate
+        run: |
+          for stage in cluster platform; do
+            terraform -chdir="infra/$stage" init -backend=false -input=false
+            terraform -chdir="infra/$stage" validate
+          done
+
+  # ------------------------------------------------------------ secret scan
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # scan the whole history, not only the latest commit
+
+      - name: Install gitleaks
+        run: |
+          curl -sSfL -o gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          tar -xzf gitleaks.tar.gz gitleaks
+
+      - name: Scan history
+        run: ./gitleaks detect --source . --redact --verbose --exit-code 1
+
+  # ------------------------------------------------------------------ build
+  build:
+    name: Build and push images
+    needs: [test, validate, secret-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write   # push to GHCR with the job's own token
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      owner: ${{ steps.meta.outputs.owner }}
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out names
+        id: meta
+        run: |
+          echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"   # GHCR needs lowercase
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # provenance/sbom off: the images are later loaded into k3d, which cannot
+      # import BuildKit attestation manifests (same reason as in scripts/deploy.sh).
+      - name: API image
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          push: ${{ env.PUSH == 'true' }}
+          provenance: false
+          sbom: false
+          build-args: APP_VERSION=${{ steps.meta.outputs.tag }}
+          tags: ghcr.io/${{ steps.meta.outputs.owner }}/leadflow-api:${{ steps.meta.outputs.tag }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+
+      - name: Web image
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          push: ${{ env.PUSH == 'true' }}
+          provenance: false
+          sbom: false
+          tags: ghcr.io/${{ steps.meta.outputs.owner }}/leadflow-web:${{ steps.meta.outputs.tag }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+  # ----------------------------------------------------- release and verify
+  # Only on main. Builds the same local environment as scripts/up.sh (k3d and
+  # Terraform), deploys the images that were just pushed with the same Helm
+  # chart, and proves from outside which version answers. A bad release fails
+  # the job: Helm rolls back (--atomic) and scripts/verify.sh refuses to pass.
+  release:
+    name: Release to a throwaway cluster
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      OWNER: ${{ needs.build.outputs.owner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Deploy exactly what was pushed, not a fresh local build. The cluster is
+      # loaded from these pulled images, so no registry credentials go into it.
+      - name: Pull the pushed images
+        run: |
+          for app in api web; do
+            docker pull "ghcr.io/${OWNER}/leadflow-${app}:${TAG}"
+            docker tag  "ghcr.io/${OWNER}/leadflow-${app}:${TAG}" "leadflow-${app}:${TAG}"
+          done
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Install k3d
+        run: |
+          curl -sSfL -o k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          sudo install -m 0755 k3d /usr/local/bin/k3d
+          k3d version
+
+      - name: Create the environment (same script as locally)
+        run: bash scripts/up.sh
+
+      - name: Deploy and verify
+        env:
+          SKIP_BUILD: "1"
+        run: bash scripts/deploy.sh "$TAG"
+
+      - name: Show what is running
+        if: always()
+        run: |
+          kubectl -n leadflow get pods,svc,ingress -o wide || true
+          helm -n leadflow history leadflow || true
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl -n leadflow describe pods || true
+          kubectl -n leadflow logs -l app.kubernetes.io/name=leadflow-api --tail=100 --all-containers || true
+          kubectl -n leadflow get events --sort-by=.lastTimestamp | tail -40 || true
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### Release verified"
+            echo "- version answering at /version: \`${TAG}\`"
+            echo "- images: \`ghcr.io/${OWNER}/leadflow-api:${TAG}\`, \`ghcr.io/${OWNER}/leadflow-web:${TAG}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
