@@ -115,7 +115,7 @@ No long-lived credential exists in the repo, in the pipeline, or in my GitHub se
 - Terraform and Helm outputs name the Secret, never its contents; the generated password and the Secret data are marked sensitive by their providers, so `terraform apply` prints them as `(sensitive value)`.
 - CI-generated passwords are masked in the log.
 
-**Least privilege:** workflows are read-only by default and only the build job may write packages; pods run as non-root, with all capabilities dropped, no API token mounted and a read-only filesystem.
+**Least privilege:** workflows are read-only by default and only the build job may write packages. The app pods (API, UI, migration Job) run as non-root, with all capabilities dropped, no API token mounted and a read-only filesystem. The database pod is not hardened yet: it uses the stock Postgres image defaults (see below).
 
 **Honest limits (what I would change for a real environment):**
 - A Kubernetes Secret is base64, not encryption. Anyone who can read Secrets in the namespace can read the password.
@@ -184,7 +184,8 @@ I would move from A to B only when losing a day of data, or a few hours of downt
 6. **Supply chain:** images are not scanned for vulnerabilities or signed, and actions are pinned to major versions instead of commit SHAs.
 7. **Expand/contract is a rule, not a check.** Nothing stops a destructive migration from being merged.
 8. **The zero-downtime proof runs from my laptop**, not in the pipeline.
-9. **No TLS or domain**, one database replica, no autoscaling.
+9. **The database pod is not hardened** like the app pods (it still has an API token mounted and no security context). I left it alone because changing it restarts the database; it is a small Terraform change for the next iteration.
+10. **No TLS or domain**, one database replica, no autoscaling.
 
 **What I deliberately left out:** a second environment, a cloud account (no spend), service mesh, GitOps tooling and Argo/Flux. One working environment that I can explain seemed better than several that I cannot.
 
