@@ -34,13 +34,16 @@ k3d image import "leadflow-api:$TAG" "leadflow-web:$TAG" --cluster "$CLUSTER"
 echo "==> helm upgrade --install (release '$RELEASE')"
 # --atomic: if anything fails (migration, rollout, probes), Helm rolls back to the
 # previous revision by itself. The namespace is owned by Terraform, so no --create-namespace.
+# Optional extra Helm arguments, for example: HELM_EXTRA_ARGS="--set api.replicas=3"
+read -r -a EXTRA <<< "${HELM_EXTRA_ARGS:-}"
 helm upgrade --install "$RELEASE" deploy/helm/leadflow \
   --namespace "$NAMESPACE" \
   --set version="$TAG" \
   --set api.image.tag="$TAG" \
   --set web.image.tag="$TAG" \
   --atomic --wait --timeout 5m \
-  --history-max 10
+  --history-max 10 \
+  ${EXTRA[@]+"${EXTRA[@]}"}
 
 echo "==> verifying through the ingress"
 scripts/verify.sh "$TAG"

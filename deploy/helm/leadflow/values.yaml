@@ -4,6 +4,14 @@
 # The version string GET /version returns. If empty, the API image tag is used.
 version: ""
 
+# How a new version replaces the old one. The defaults never lower capacity: one
+# extra pod is started and must be Ready before an old one is removed. They are
+# values only so scripts/prove.sh can run a control experiment with unsafe
+# settings and show what happens without them.
+rollout:
+  maxUnavailable: 0
+  maxSurge: 1
+
 database:
   # Created by Terraform (infra/platform). The chart only references it by
   # name, so the password never appears in this chart or in a release.
@@ -39,8 +47,9 @@ web:
     pullPolicy: IfNotPresent
   preStopSleepSeconds: 10
   terminationGracePeriodSeconds: 30
-  # Left off until verified with: docker run --read-only leadflow-web:<tag>
-  readOnlyRootFilesystem: false
+  # Verified: the image starts and serves with "docker run --read-only". The
+  # chart mounts small emptyDirs for /tmp and the Next.js cache.
+  readOnlyRootFilesystem: true
   resources:
     requests:
       cpu: 50m

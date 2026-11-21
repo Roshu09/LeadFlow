@@ -9,7 +9,7 @@
 set -euo pipefail
 
 EXPECTED="${1:?usage: verify.sh <expected-version> [base-url]}"
-BASE="${2:-http://localhost:8080}"
+BASE="${2:-${BASE_URL:-http://localhost:8080}}"
 DEADLINE=$(( $(date +%s) + ${VERIFY_TIMEOUT:-90} ))
 
 while :; do

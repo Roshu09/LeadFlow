@@ -13,13 +13,13 @@ Found by reading the code, then confirmed by running it where marked.
 | # | Finding | Status |
 |---|---------|--------|
 | 1 | The API crashes if the database drops an idle connection: `db.ts` had no `error` listener on the pool. | Reproduced, **fixed** (`db.ts`, regression test `test/resilience.test.ts`) |
-| 2 | After SIGTERM the API refuses new connections immediately, while the load balancer still sends traffic for a moment. Needs a `preStop` delay in the deployment. | Reproduced, to be handled in the Helm chart |
+| 2 | After SIGTERM the API refuses new connections immediately, while the load balancer still sends traffic for a moment. Needs a `preStop` delay in the deployment. | Reproduced, **handled** in the Helm chart (`preStop` sleep, readiness gating, surge-only rollout) and proven under load (`scripts/prove.sh`) |
 | 3 | `npm run seed` and the test suite both `TRUNCATE` the tables. The pipeline must never run seed, and tests only run against a throwaway database. | Handled in the pipeline design |
 | 4 | The UI calls `/api/...` with relative URLs and the production rewrite is empty, so the ingress must route `/api` to the API and everything else to the UI. | Done for local Compose (nginx, `deploy/compose/nginx.conf`); the cluster ingress will use the same rules |
 | 5 | `/healthz`, `/readyz` and `/version` are not under `/api`, so an ingress that only forwards `/api` cannot reach them. | Decided: expose only `/version` publicly, so the pipeline can check from outside which build answers. `/healthz` and `/readyz` stay internal, for the orchestrator's probes. No app change needed. |
 | 6 | Port mismatch: code default 3000, README and `.env.example` say 3001, and the Next.js server also defaults to 3000. | Decided: API 3001, UI 3000, both set explicitly |
 | 7 | Migrations take no lock, so two runners at once could collide. | Mitigated by running one migration Job per release |
-| 8 | A rollback restores the old code, not the old schema, so migrations must stay backward compatible. | To document under rollback |
+| 8 | A rollback restores the old code, not the old schema, so migrations must stay backward compatible. | **Documented** under Rollback below; rule: expand/contract migrations |
 | 9 | Node's keep-alive timeout (5s) is shorter than common proxy idle timeouts (about 60s), which can cause intermittent 502s. | **Fixed** (`server.ts`) |
 | 10 | `.gitignore` had no Terraform or kubeconfig entries, and there was no `.dockerignore`. | **Fixed** |
 
@@ -52,7 +52,7 @@ Found by reading the code, then confirmed by running it where marked.
 - **Migrations:** a Helm `pre-install,pre-upgrade` hook Job runs `node dist/migrate.js` from the new image before the Deployments change. If it fails, Helm stops and the running version is untouched. One Job per release also removes the concurrent-migration risk (trap 7).
 - **Images locally vs in the pipeline:** locally, `scripts/deploy.sh` builds the images and loads them into k3d (built with `--provenance=false`, because BuildKit attestation manifests break `k3d image import`). The pipeline will push to a registry instead. The chart is identical.
 - **How "healthy" is proven:** `scripts/verify.sh <version>` polls the public `/version` route until it returns the version just deployed, then calls the UI and an API route through the same entry point.
-- **Pod hardening:** non-root user, no privilege escalation, all Linux capabilities dropped, default seccomp profile, resource requests and limits, read-only root filesystem on the API and the migration job. The UI's read-only mode exists as a switch but is off until verified.
+- **Pod hardening:** non-root user, no privilege escalation, all Linux capabilities dropped, default seccomp profile, resource requests and limits, read-only root filesystem on the API, the UI (verified with `docker run --read-only`; writable `emptyDir`s only for `/tmp` and the Next.js cache) and the migration job.
 - **Kubernetes `HOSTNAME` trap:** Kubernetes overwrites `HOSTNAME` with the pod name, which would undo the image's `HOSTNAME=0.0.0.0` for the Next.js server. The chart sets it explicitly.
 
 ## Secrets
@@ -61,7 +61,21 @@ TODO
 
 ## Rollback: what it does and does not undo
 
-TODO
+**One command:** `bash scripts/rollback.sh` (previous revision) or `bash scripts/rollback.sh <revision>`. It runs `helm rollback --wait`, then `scripts/verify.sh` to prove the old version is the one answering. Rollback re-applies the old Deployments through the same rolling strategy, so it is also zero-downtime.
+
+**Undone:** image versions, Deployments, Services, Ingress, anything in the chart.
+**Not undone:** database migrations. Rollback does not run the migration hook, and no down-migrations exist. The old code runs against the newer schema.
+
+**Rule that makes this safe (expand/contract):** a release may only *add* things (nullable columns, new tables, new indexes). Dropping or renaming a column is split over two releases: first stop using it in code, and only in a later release remove it. A release that breaks this rule cannot be rolled back with a code rollback alone and needs a restore from backup.
+
+**Automatic rollback:** every deploy uses `helm --atomic`. If the migration, the rollout or the probes fail, Helm restores the previous revision by itself.
+
+**Evidence (each run via `scripts/prove.sh`, 40 requests/s through the public entry point, k6 fails on any non-200):**
+- `rollout`: a normal release under load, expected 0 failed requests.
+- `failed-release`: API pods with an 8Mi memory limit can never start; the rollout stalls, Helm rolls back, the old pods kept serving the whole time (`maxUnavailable: 0`), expected 0 failed requests.
+- `unsafe`: control experiment. The same broken release as `failed-release`, but with `maxUnavailable=2`, `maxSurge=0` and no `preStop`; expected to fail requests. It proves the load test can detect downtime, so the clean results above mean something. (A first version of this control, a plain rolling update with those unsafe settings and a healthy image, caused 0 failed requests: this app starts fast enough that the gap was not observable. It was replaced by the broken-release pairing, which is deterministic.)
+
+**Rollback target:** `rollback.sh` with no argument goes to the *previous revision*, whatever it was. Running it twice toggles between two revisions, and after a bad release plus an automatic rollback the "previous" one may itself be bad. Check `helm history leadflow -n leadflow` and pass the revision explicitly when in doubt.
 
 ## Cost estimate
 
